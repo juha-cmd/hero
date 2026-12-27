@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>광장</title>
+<style>
+:root{color-scheme:light dark;--bg:#dfe8dc;--ink:#233027;--panel:#f7faf4}
+@media(prefers-color-scheme:dark){:root{--bg:#19221d;--ink:#e3ecdf;--panel:#26332b}}
+body{margin:0;padding:10px;background:var(--bg);color:var(--ink);font-family:"Malgun Gothic",sans-serif;text-align:center}
+canvas{width:min(100%,calc((100vh - 250px)*15/11));min-width:min(100%,420px);border:4px solid var(--ink);image-rendering:pixelated;cursor:pointer}
+input,button{padding:8px;font:inherit}
+#chat{height:16vh;min-height:90px;overflow:auto;max-width:640px;margin:6px auto;padding:8px;text-align:left;background:var(--panel)}
+a{color:inherit}
+</style>
+</head>
+<body>
+<p><a href="index.html">← 처음으로</a> · <span id="msg">연결 중...</span></p>
+<canvas id="game" width="960" height="704" aria-label="광장"></canvas>
+<div><input id="say" maxlength="40" placeholder="채팅 입력 후 Enter"> <button id="send">말하기</button></div>
+<div id="chat"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.js"></script>
+<script>
+const COLS = 15, ROWS = 11, S = 32;
+const $ = id => document.getElementById(id);
+const canvas = $("game"), ctx = canvas.getContext("2d");
+ctx.setTransform(2, 0, 0, 2, 0, 0);
+const box = (color, x, y, w, h) => { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); };
+const db = supabase.createClient("https://uizrvhujjxugezkbicrx.supabase.co",
+                                 "sb_publishable_PJu5FPP5IYUfw6Xr27qKFg_EF77_tq0");
+const people = {}; // 광장에 있는 사람들
+let me, channel;
+
+function bubble(u) {
+  if (!u.says || Date.now() > u.until) return;
+  const lines = u.says.match(/.{1,12}/gu);
+  ctx.save();
+  ctx.font = "10px sans-serif"; ctx.textAlign = "center";
+  const w = Math.max(...lines.map(t => ctx.measureText(t).width)) + 16, h = lines.length * 12 + 10;
+  const cx = Math.max(w/2 + 3, Math.min(COLS*S - w/2 - 3, u.px*S + u.size*S/2));
+  const head = u.px*S + u.size*S/2; // 꼬리가 가리킬 캐릭터 가운데
+  const below = u.py*S - h - 8 < 2; // 맨 윗줄이면 아래에 표시
+  const tip = below ? (u.py + u.size)*S : u.py*S;
+  const top = below ? tip + 7 : tip - h - 7;
+
+  // 디용: 0.45초 동안 커졌다 살짝 줄었다 하며 자리 잡기
+  const t = Math.min(1, (Date.now() - (u.until - 5000)) / 450);
+  const k = t < 1 ? 1 - Math.exp(-6*t) * Math.cos(12*t) : 1;
+  ctx.translate(head, tip); ctx.scale(k, k); ctx.translate(-head, -tip);
+  ctx.globalAlpha = 0.9; // 투명도: 1이면 불투명
+
+  // 도트 모양 테두리: 네모를 겹쳐 모서리를 계단처럼 만들기
+  const x = Math.round(cx - w/2), y = Math.round(top), W = Math.round(w), H = h;
+  const shape = (color, rects) => {
+    ctx.beginPath();
+    rects.forEach(r => ctx.rect(...r));
+    ctx.fillStyle = color; ctx.fill();
+  };
+  const LINE = "#5a4a55", FILL = "#fffdf7";
+  shape(LINE, [[x+4, y, W-8, H], [x+2, y+2, W-4, H-4], [x, y+4, W, H-8]]);
+  shape(FILL, [[x+4, y+2, W-8, H-4], [x+2, y+4, W-4, H-8]]);
+  const edge = below ? y : y + H;
+  const mid = Math.round(Math.max(x + 10, Math.min(x + W - 10, head)));
+  const row = (color, off, width) =>
+    shape(color, [[mid - width/2, below ? edge - off - 2 : edge + off, width, 2]]);
+  row(FILL, -2, 6); // 꼬리
+  row(LINE, 0, 10); row(FILL, 0, 6);
+  row(LINE, 2, 6);  row(FILL, 2, 2);
+  row(LINE, 4, 2);
+  ctx.fillStyle = "#3d3038";
+  lines.forEach((line, i) => ctx.fillText(line, cx, top + 14 + i*12));
+  ctx.restore();
+}
+const send = (event, payload) => channel.send({type:"broadcast", event, payload});
+const tellPlace = () => send("pos", {id:me.id, name:me.name, color:me.color, x:me.x, y:me.y});
+function place(p) {
+  const old = people[p.id];
+  people[p.id] = {...old, ...p, size:1, px:old ? old.px : p.x, py:old ? old.py : p.y, seen:Date.now()};
+}
+function chat({id, text}) {
+  const u = people[id];
+  if (!u) return;
+  u.says = String(text).slice(0, 40); u.until = Date.now() + 5000;
+  const line = document.createElement("div");
+  line.textContent = u.name + ": " + u.says;
+  $("chat").append(line);
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+function say() {
+  const text = $("say").value.trim();
+  if (!me || !text) return;
+  send("chat", {id:me.id, text});
+  chat({id:me.id, text});
+  $("say").value = "";
+}
+$("send").onclick = say;
+$("say").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) say(); };
+canvas.onclick = e => {
+  if (!me) return;
+  me.x = Math.floor(e.offsetX / canvas.clientWidth * COLS);
+  me.y = Math.floor(e.offsetY / canvas.clientHeight * ROWS);
+  place(me);
+  tellPlace();
+};
+
+function draw() {
+  for (let y = 0; y < ROWS; y++)
+    for (let x = 0; x < COLS; x++) box((x + y) % 2 ? "#c9b48c" : "#d4c29c", x*S, y*S, S, S);
+  const list = Object.values(people).filter(u => u.id === me?.id || Date.now() - u.seen < 20000);
+  for (const u of list) {
+    const go = (a, b) => a + Math.max(-0.1, Math.min(0.1, b - a));
+    u.px = go(u.px, u.x); u.py = go(u.py, u.y);
+    const x = u.px*S, y = u.py*S;
+    box("#0003", x+7, y+28, 18, 3);
+    box("#6b3f2a", x+8, y+4, 16, 13); box("#f6c9a0", x+10, y+9, 12, 9);
+    box(u.color, x+10, y+18, 12, 9);
+    box("#222", x+12, y+12, 2, 3); box("#222", x+18, y+12, 2, 3);
+    ctx.fillStyle = "#222"; ctx.font = "9px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(u.name, x+16, y+36);
+  }
+  list.forEach(bubble);
+  requestAnimationFrame(draw);
+}
+
+async function start() {
+  const {data:{session}} = await db.auth.getSession();
+  if (!session) return $("msg").textContent = "먼저 처음 화면에서 로그인해 주세요.";
+  const id = session.user.id;
+  const {data} = await db.from("profiles").select().eq("id", id).single();
+  const colors = ["#3b6fd4", "#d4763b", "#3a9d6b", "#b7569b", "#8e5bd0", "#c4434f"];
+  const mine = {id, name:data?.nick || "러너", color:colors[parseInt(id.slice(0, 4), 16) % colors.length],
+                x:Math.floor(Math.random()*COLS), y:Math.floor(Math.random()*(ROWS-1))};
+  await db.realtime.setAuth();
+  channel = db.channel("plaza", {config:{private:true}});
+  channel
+    .on("broadcast", {event:"pos"}, ({payload}) => place(payload))
+    .on("broadcast", {event:"who"}, tellPlace)
+    .on("broadcast", {event:"chat"}, ({payload}) => chat(payload))
+    .subscribe(status => {
+      if (status !== "SUBSCRIBED") return $("msg").textContent = "광장에 들어갈 수 없어요 (" + status + ")";
+      me = mine;
+      place(me); tellPlace(); send("who", {});
+      $("msg").textContent = "광장 · 바닥을 눌러 걸어보세요";
+    });
+  setInterval(() => { if (me) tellPlace(); }, 8000);
+}
+draw();
+start();
+</script>
+</body>
+</html>
