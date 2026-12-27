@@ -21,7 +21,7 @@ details{background:var(--panel);max-width:900px;margin:8px auto;padding:8px}
 .pat{display:grid;grid-template-columns:repeat(7,22px);gap:2px;margin-top:4px}
 .pat button{margin:0;padding:0;width:22px;height:22px;border-width:1px}
 .pat button.on{background:#ffd400}
-#s0.sel,#s1.sel{background:#ffd400;color:#111}
+#s0.sel,#s1.sel,#s2.sel{background:#ffd400;color:#111}
 #logs{display:flex;flex-wrap:wrap;gap:6px;max-width:900px;margin:auto}
 #logs>div{flex:1;min-width:250px}
 #chat{margin:0;height:130px}
@@ -52,13 +52,13 @@ canvas{box-sizing:border-box;width:min(100%,calc((100vh - 220px) * 15 / 11));min
 <pre id="logs-view" style="max-height:40vh;overflow:auto;text-align:left;white-space:pre-wrap"></pre></div>
 <p id="lobbymsg" role="status"></p></div>
 <p id="bar" hidden><span id="info"></span><br><span id="here"></span></p>
-<div id="setup" hidden><b>등장 크리쳐 (마리 수)</b> </div>
+<div id="setup" hidden><label><input type="checkbox" id="wallmode"> 장애물 배치 (칸 누르기)</label> <button id="wallclear">장애물 모두 지우기</button><br><b>등장 크리쳐 (마리 수)</b> </div>
 <div id="main" hidden>
 <div id="left">
 <p id="order"></p>
 <p id="msg" role="status"></p>
 <canvas id="game" width="480" height="352" aria-label="15x11 전투판"></canvas>
-<div>공격 방향 <button data-dir="3">◀</button><button data-dir="0">▲</button><button data-dir="2">▼</button><button data-dir="1">▶</button><br><button id="s0"></button><button id="s1"></button><button id="use">사용</button><button id="end">턴 끝내기</button><button id="reset" hidden>전투 시작 / 다시 시작</button></div>
+<div>공격 방향 <button data-dir="3">◀</button><button data-dir="0">▲</button><button data-dir="2">▼</button><button data-dir="1">▶</button><br><button id="s0"></button><button id="s1"></button><button id="s2"></button><button id="use">사용</button><button id="sound">🔊 소리</button><button id="end">턴 끝내기</button><button id="reset" hidden>전투 시작 / 다시 시작</button></div>
 <p>🔵 점: 내 이동 · 🟥 빨간 칸: 크리쳐 공격 예고 · 🟨 노란 테두리: 내 기술 범위</p>
 </div>
 <div id="right">
@@ -101,6 +101,18 @@ const MINION = {name:"쫄몹", size:1, hp:20, dmg:[4,8], agi:1, move:2, color:"#
 const $ = id => document.getElementById(id);
 const canvas = $("game"), ctx = canvas.getContext("2d");
 let units, order, turn, over, timer, pick = 0, from;
+let walls = [], battle = 0; // 장애물 칸("x,y"), 몇 번째 전투인지
+const KIT = {name:"응급키트", type:"heal", min:20, max:30,
+             pattern:[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]};
+const wallAt = (x, y) => walls.includes(x + "," + y);
+// 공격하는 몸에서 목표 칸까지 가는 길에 장애물이 있는지
+function blocked(u, x, y) {
+  const sx = Math.max(u.x, Math.min(x, u.x + u.size - 1)), sy = Math.max(u.y, Math.min(y, u.y + u.size - 1));
+  const n = Math.max(Math.abs(x - sx), Math.abs(y - sy));
+  for (let i = 1; i <= n; i++)
+    if (wallAt(Math.round(sx + (x - sx) * i / n), Math.round(sy + (y - sy) * i / n))) return true;
+  return false;
+}
 
 const me = () => order[turn];
 const alive = team => units.filter(u => u.team === team && u.hp > 0);
@@ -123,7 +135,7 @@ function log(text) {
 function makeHero(r, i) {
   const hp = 60 + r.hp * 12;
   return {...r, x:1 + Math.floor(i / 5), y:1 + (i % 5) * 2, size:1, team:"hero", dir:1,
-          hp, shield:0, buff:0, taunt:false, left:r.limit, move:1 + Math.floor(r.agi / 2), poisoned:0};
+          hp, shield:0, buff:0, taunt:false, left:r.limit, kits:r.kit || 0, move:1 + Math.floor(r.agi / 2), poisoned:0};
 }
 const ready = u => Object.assign(u, {max:u.hp, px:u.x, py:u.y, tie:Math.random()});
 
@@ -136,7 +148,9 @@ function start() {
     return;
   }
   history.length = 0;
+  battle = Date.now();
   units = party.map(makeHero).map(ready);
+  walls = walls.filter(k => !units.some(u => k === u.x + "," + u.y));
   for (const [c, count] of picks)
     for (let n = 1; n <= count; n++)
       for (let tries = 0; tries < 300; tries++) {
@@ -170,12 +184,25 @@ function cards() {
   }
 }
 
-const skill = u => u.skills[pick];
+const skill = u => pick === 2 ? KIT : u.skills[pick];
+// 사용한 키트는 시트에서도 빼서 저장 (방장 화면에서만 실행)
+async function spend(sid) {
+  const r = runners.find(r => r.sid === sid);
+  if (!r) return;
+  r.kit = Math.max(0, (r.kit || 0) - 1);
+  const d = drafts.find(d => d.sid === sid);
+  if (d) d.kit = r.kit;
+  sheets();
+  const {sid:_, owner, ...data} = r;
+  const {error} = await db.from("sheets").update({data}).eq("id", sid);
+  if (error) log("키트 개수 저장 실패: " + error.message);
+}
 function attackSpots(u) {
   // 시트는 오른쪽을 앞으로 보고, 고른 방향(0위 1오른쪽 2아래 3왼쪽)만큼 회전
   return skill(u).pattern.map(([x, y]) => [[y, -x], [x, y], [-y, x], [-x, -y]][u.dir])
     .map(([dx, dy]) => [u.x + dx, u.y + dy])
-    .filter(([x, y]) => x >= 0 && y >= 0 && x < COLS && y < ROWS);
+    .filter(([x, y]) => x >= 0 && y >= 0 && x < COLS && y < ROWS && !wallAt(x, y)
+      && (skill(u).type !== "atk" || !blocked(u, x, y)));
 }
 // 공격은 범위 안 크리쳐, 나머지는 범위 안 러너 + 자기 자신
 function targets(u) {
@@ -188,12 +215,13 @@ function targets(u) {
 function useSkill(u) {
   const k = skill(u), list = targets(u);
   if (pick === 1) u.left--;
-  log(u.name + "의 " + (pick ? "궁극기 " : "이능력 ") + k.name + "!");
+  if (pick === 2) { u.kits--; spend(u.sid); }
+  log(u.name + "의 " + ["이능력 ", "궁극기 ", "아이템 "][pick] + k.name + "!");
   const bonus = u.buff;
   for (const t of list) {
     const n = roll(k.min, k.max);
     if (k.type === "atk") hit(u, t, n + u.str + bonus);
-    else if (k.type === "heal") { t.hp = Math.min(t.max, t.hp + n); log(t.name + " HP +" + n); }
+    else if (k.type === "heal") { t.hp = Math.min(t.max, t.hp + n); if (pick === 2) t.poisoned = 0; log(t.name + " HP +" + n); }
     else if (k.type === "buff") { t.buff = Math.max(t.buff, n); log(t.name + " 다음 공격 +" + n); }
     else { t.shield = Math.max(t.shield, n); log(t.name + " 보호막 " + n); }
   }
@@ -211,6 +239,9 @@ function refresh() {
     b.textContent = !mine ? (i ? "궁극기" : "이능력") : u.skills[i].name + (i ? " (남은 " + u.left + ")" : "");
     b.className = mine && pick === i ? "sel" : "";
   });
+  $("s2").disabled = !mine || !u.kits;
+  $("s2").textContent = "응급키트" + (mine ? " (" + u.kits + ")" : "");
+  $("s2").className = mine && pick === 2 ? "sel" : "";
   $("use").disabled = !mine || !targets(u).length;
   document.querySelectorAll("[data-dir]").forEach(b => b.disabled = !mine);
   cards();
@@ -263,6 +294,7 @@ function free(u, x, y) {
   if (x < 0 || y < 0 || x + u.size > COLS || y + u.size > ROWS) return false;
   for (let i = 0; i < u.size; i++)
     for (let j = 0; j < u.size; j++) {
+      if (wallAt(x + i, y + j)) return false;
       const o = unitAt(x + i, y + j);
       if (o && o !== u) return false;
     }
@@ -303,7 +335,7 @@ function attackCells(c) {
       if (!dx && !dy) continue;
       const ok = c.shape === "line" ? (!dx || !dy) && dx + dy <= c.range
                                     : Math.max(dx, dy) <= c.range;
-      if (ok) cells.push([x, y]);
+      if (ok && !blocked(c, x, y)) cells.push([x, y]);
     }
   return cells;
 }
@@ -339,7 +371,7 @@ function mobTurn(c) {
     c.marks = [];
   }
   if (c.summon && c.count++ % 2 === 0 && alive("mob").length < 6) {
-    const spot = attackCells({...c, range:1}).find(([x, y]) => !unitAt(x, y));
+    const spot = attackCells({...c, range:1}).find(([x, y]) => !unitAt(x, y) && !wallAt(x, y));
     if (spot) {
       const m = ready({...MINION, x:spot[0], y:spot[1], team:"mob", marks:[]});
       m.id = units.length; units.push(m); order.push(m);
@@ -351,21 +383,82 @@ function mobTurn(c) {
 }
 
 canvas.addEventListener("click", e => {
+  if (isHost && $("wallmode").checked) {
+    const x = Math.floor(e.offsetX / canvas.clientWidth * COLS);
+    const y = Math.floor(e.offsetY / canvas.clientHeight * ROWS);
+    if (order && unitAt(x, y)) return;
+    walls = wallAt(x, y) ? walls.filter(k => k !== x + "," + y) : [...walls, x + "," + y];
+    if (order) refresh();
+    return;
+  }
   if (!order) return;
   act("move", [Math.floor(e.offsetX / canvas.clientWidth * COLS),
                Math.floor(e.offsetY / canvas.clientHeight * ROWS)]);
 });
 $("use").onclick = () => act("use");
-[0, 1].forEach(i => $("s" + i).onclick = () => act("pick", i));
+[0, 1, 2].forEach(i => $("s" + i).onclick = () => act("pick", i));
 
 canvas.width = COLS * S * 2;
 canvas.height = ROWS * S * 2;
 ctx.setTransform(2, 0, 0, 2, 0, 0);
 
+const effects = {}; // HP 변화를 보고 화면마다 효과 만들기
+let soundOn = true, audio;
+addEventListener("pointerdown", () => { audio ??= new AudioContext(); audio.resume(); });
+$("sound").onclick = () => { soundOn = !soundOn; $("sound").textContent = soundOn ? "🔊 소리" : "🔇 꺼짐"; };
+function beep(damage) {
+  if (!soundOn || !audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = damage ? "square" : "sine";
+  o.frequency.setValueAtTime(damage ? 220 : 520, t);
+  o.frequency.exponentialRampToValueAtTime(damage ? 60 : 1040, t + 0.18);
+  g.gain.setValueAtTime(0.08, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+  o.connect(g).connect(audio.destination);
+  o.start(t); o.stop(t + 0.2);
+}
+function watchHp() {
+  for (const u of units) {
+    const e = effects[battle + ":" + u.id] ??= {hp:u.hp, diff:0, at:0};
+    if (e.hp === u.hp) continue;
+    e.diff = u.hp - e.hp; e.hp = u.hp; e.at = Date.now();
+    beep(e.diff < 0);
+  }
+}
+const wobble = u => {
+  const e = effects[battle + ":" + u.id];
+  return e && e.diff < 0 ? (Date.now() - e.at) / 600 : 1;
+};
+function drawNumbers() {
+  for (const u of units) {
+    const e = effects[battle + ":" + u.id], t = e ? (Date.now() - e.at) / 900 : 1;
+    if (t >= 1) continue;
+    const x = u.px*S + u.size*S/2, y = u.py*S + 16 - t*18;
+    ctx.font = "bold 14px sans-serif"; ctx.textAlign = "center";
+    ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.fillStyle = e.diff < 0 ? "#d92626" : "#14843b";
+    const text = (e.diff > 0 ? "+" : "") + e.diff;
+    ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+  }
+}
+function drawWalls() {
+  for (const k of walls) {
+    const [x, y] = k.split(",").map(n => n * S);
+    box("#4b4b55", x+1, y+1, S-2, S-2);
+    box("#8d8d99", x+3, y+3, S-6, S-10);
+    box("#aaaab5", x+5, y+5, 10, 4);
+  }
+}
+
 function box(color, x, y, w, h) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
 
 function draw() {
-  if (!order) return requestAnimationFrame(draw);
+  if (!order) {
+    for (let y = 0; y < ROWS; y++)
+      for (let x = 0; x < COLS; x++) box((x + y) % 2 ? "#8fbf6a" : "#9ccb76", x*S, y*S, S, S);
+    drawWalls();
+    return requestAnimationFrame(draw);
+  }
+  watchHp();
   const u = me();
   const blue = !over && u.team === "hero" ? moveCells(u) : new Set();
   for (let y = 0; y < ROWS; y++)
@@ -373,6 +466,7 @@ function draw() {
       box((x + y) % 2 ? "#8fbf6a" : "#9ccb76", x*S, y*S, S, S);
       ctx.strokeStyle = "#0005"; ctx.lineWidth = 1; ctx.strokeRect(x*S, y*S, S, S);
     }
+  drawWalls();
   units.filter(c => c.hp > 0 && c.marks).forEach(c =>
     c.marks.forEach(([x, y]) => box("#d9262699", x*S+1, y*S+1, S-2, S-2)));
   if (!over && u.team === "hero")
@@ -392,6 +486,12 @@ function draw() {
     const step = 0.125, go = (a, b) => a + Math.max(-step, Math.min(step, b - a));
     o.px = go(o.px, o.x); o.py = go(o.py, o.y);
     const x = o.px*S, y = o.py*S, w = o.size*S, d = w/16;
+    ctx.save();
+    const hitTime = wobble(o);
+    if (hitTime < 1) { // 디용디용: 납작해졌다 길어졌다
+      const k = Math.sin(hitTime * 18) * 0.25 * (1 - hitTime);
+      ctx.translate(x + w/2, y + w); ctx.scale(1 + k, 1 - k); ctx.translate(-x - w/2, -y - w);
+    }
     box("#0004", x+3*d, y+14*d, 10*d, d);
     if (o.team === "hero") {
       box("#6b3f2a", x+8, y+4, 16, 13);
@@ -411,7 +511,9 @@ function draw() {
     ctx.fillStyle = "#111"; ctx.font = "9px sans-serif"; ctx.textAlign = "center";
     ctx.fillText(o.name, x + w/2, y + w - 1);
     if (o === u) { ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 2; ctx.strokeRect(x+1, y+1, w-2, w-2); }
+    ctx.restore();
   }
+  drawNumbers();
   units.forEach(bubble);
   requestAnimationFrame(draw);
 }
@@ -519,6 +621,8 @@ function sheets() {
     field(box, r, "str", "힘", "number", null, 0, 5);
     field(box, r, "agi", "민첩", "number", null, 0, 5);
     field(box, r, "color", "옷 색", "color");
+    r.kit ??= 0;
+    field(box, r, "kit", "응급키트 개수", "number", null, 0, 99);
     field(box, r, "limit", "궁극기 횟수", "number", null, 0, 99);
     r.skills.forEach((k, n) => {
       const h = document.createElement("h4");
@@ -654,7 +758,7 @@ function apply(type, arg) {
     const [x, y] = arg;
     if (moveCells(u).has(x + "," + y)) { u.x = x; u.y = y; }
   } else if (type === "face" && [0, 1, 2, 3].includes(arg)) u.dir = arg;
-  else if (type === "pick" && (arg === 0 || (arg === 1 && u.left))) pick = arg;
+  else if (type === "pick" && (arg === 0 || (arg === 1 && u.left) || (arg === 2 && u.kits))) pick = arg;
   else if (type === "use" && targets(u).length) { useSkill(u); return next(); }
   else if (type === "end") return next();
   refresh();
@@ -663,7 +767,7 @@ function sync(force) {
   if (!isHost || !order) return;
   const state = JSON.stringify({
     units: units.map(({px, py, says, until, ...rest}) => rest),
-    order: order.map(u => u.id), turn, over, pick, from, owners,
+    order: order.map(u => u.id), turn, over, pick, from, owners, walls, battle,
     msg: $("msg").textContent, line: $("order").textContent,
     log: [...$("log").children].slice(0, 30).map(p => p.textContent),
   });
@@ -676,7 +780,7 @@ function receive(json) {
     return {...u, px:old ? old.px : u.x, py:old ? old.py : u.y, says:old && old.says, until:old && old.until};
   });
   order = s.order.map(id => units.find(u => u.id === id));
-  ({turn, over, pick, from, owners} = s);
+  ({turn, over, pick, from, owners, walls, battle} = s);
   $("msg").textContent = s.msg;
   $("order").textContent = s.line;
   $("log").replaceChildren(...s.log.map(t => Object.assign(document.createElement("div"), {textContent:t})));
