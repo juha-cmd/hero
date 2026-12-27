@@ -45,7 +45,11 @@ canvas{box-sizing:border-box;width:min(100%,calc((100vh - 220px) * 15 / 11));min
 <div id="auth"><p><input id="email" type="email" placeholder="이메일"> <input id="pw" type="password" placeholder="비밀번호 (6자 이상)"> <input id="nick" placeholder="닉네임 (가입할 때만)" maxlength="10"></p>
 <button id="login">로그인</button><button id="signup">가입하기</button></div>
 <div id="enter" hidden><p id="hello"></p><input id="room" placeholder="방 코드" maxlength="20">
-<button id="host" hidden>방 만들기 (방장)</button><button id="join">입장하기</button><button id="logout">로그아웃</button></div>
+<button id="host" hidden>방 만들기 (방장)</button><button id="join">입장하기</button><button id="logout">로그아웃</button>
+<p><a href="plaza.html"><button>광장 가기</button></a></p>
+<p><input id="newnick" placeholder="새 닉네임" maxlength="10"><button id="rename">닉네임 바꾸기</button></p>
+<p><button id="logs-load">지난 전투 기록</button> <select id="logs-list" hidden></select> <button id="logs-down" hidden>파일로 저장</button></p>
+<pre id="logs-view" style="max-height:40vh;overflow:auto;text-align:left;white-space:pre-wrap"></pre></div>
 <p id="lobbymsg" role="status"></p></div>
 <p id="bar" hidden><span id="info"></span><br><span id="here"></span></p>
 <div id="setup" hidden><b>등장 크리쳐 (마리 수)</b> </div>
@@ -107,7 +111,9 @@ const gap = (u, x, y) => [Math.max(u.x - x, 0, x - (u.x + u.size - 1)),
                           Math.max(u.y - y, 0, y - (u.y + u.size - 1))];
 const near = (hero, c) => Math.max(...gap(c, hero.x, hero.y)) <= 1;
 
+const history = []; // 저장할 전체 기록
 function log(text) {
+  history.push(text);
   const p = document.createElement("div");
   p.textContent = text;
   $("log").prepend(p);
@@ -129,6 +135,7 @@ function start() {
     $("msg").textContent = "시트가 연결된 러너가 접속해 있고, 크리쳐가 1마리 이상이어야 해요.";
     return;
   }
+  history.length = 0;
   units = party.map(makeHero).map(ready);
   for (const [c, count] of picks)
     for (let n = 1; n <= count; n++)
@@ -238,6 +245,7 @@ function next() {
     refresh();
     $("msg").textContent = alive("hero").length ? "승리!" : "전멸했어요...";
     log($("msg").textContent);
+    saveLog($("msg").textContent);
     return;
   }
   do turn = (turn + 1) % order.length; while (me().hp <= 0);
@@ -453,6 +461,7 @@ function bubble(u) {
   ctx.restore();
 }
 function showChat({id, name, text}) {
+  history.push("💬 " + name + ": " + text);
   const u = units && units.find(o => o.id === id);
   if (u) { u.says = text; u.until = Date.now() + 5000; }
   const p = document.createElement("div");
@@ -612,8 +621,15 @@ function canAct() {
 }
 function act(type, arg) {
   if (!canAct()) return;
-  if (isHost) apply(type, arg);
-  else request(type, arg);
+  if (isHost) { apply(type, arg); sync(); }
+  else {
+    const u = me(); // 내 화면에 먼저 반영
+    if (type === "move" && moveCells(u).has(arg.join(","))) [u.x, u.y] = arg;
+    if (type === "face") u.dir = arg;
+    if (type === "pick") pick = arg;
+    refresh();
+    request(type, arg);
+  }
 }
 // 러너의 행동은 서버에 기록 (보낸 사람은 로그인 정보로 정해짐)
 async function request(type, arg) {
@@ -630,7 +646,7 @@ function onAction({user_id, type, arg}) {
     send("chat", msg);
     return showChat(msg);
   }
-  if (order && !over && owners[me().id] === user_id) apply(type, arg);
+  if (order && !over && owners[me().id] === user_id) { apply(type, arg); sync(); }
 }
 function apply(type, arg) {
   const u = me();
@@ -710,6 +726,38 @@ CREATURES.forEach((c, i) => {
   l.append(c.name + " ", inp, " ");
   $("setup").append(l);
 });
+async function saveLog(result) {
+  const {error} = await db.from("battle_logs").insert({room, result, lines:history});
+  if (error) $("msg").textContent += " (기록 저장 실패: " + error.message + ")";
+}
+$("rename").onclick = async () => {
+  const name = $("newnick").value.trim();
+  if (!name) return tell("새 닉네임을 적어주세요.");
+  const {error} = await db.rpc("set_nick", {new_nick:name});
+  if (error) return tell("변경 실패: " + error.message);
+  await loggedIn();
+  tell("닉네임을 바꿨어요.");
+};
+let saved = [];
+const title = r => new Date(r.created_at).toLocaleString("ko-KR") + " · " + r.room + " · " + r.result;
+const showLog = () => $("logs-view").textContent = saved[$("logs-list").value].lines.join("\n");
+$("logs-load").onclick = async () => {
+  const {data, error} = await db.from("battle_logs").select().order("id", {ascending:false}).limit(30);
+  if (error) return tell("기록을 못 읽었어요: " + error.message);
+  if (!data.length) return tell("저장된 기록이 아직 없어요.");
+  saved = data;
+  $("logs-list").replaceChildren(...data.map((r, i) => new Option(title(r), i)));
+  $("logs-list").hidden = $("logs-down").hidden = false;
+  showLog();
+};
+$("logs-list").onchange = showLog;
+$("logs-down").onclick = () => {
+  const r = saved[$("logs-list").value];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([title(r) + "\n\n" + r.lines.join("\n")], {type:"text/plain"}));
+  a.download = "battle-log-" + r.id + ".txt";
+  a.click();
+};
 loggedIn();
 setInterval(sync, 300);
 draw();
