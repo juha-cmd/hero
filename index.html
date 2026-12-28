@@ -52,7 +52,7 @@ canvas{box-sizing:border-box;width:min(100%,calc((100vh - 220px) * 15 / 11));min
 <pre id="logs-view" style="max-height:40vh;overflow:auto;text-align:left;white-space:pre-wrap"></pre></div>
 <p id="lobbymsg" role="status"></p></div>
 <p id="bar" hidden><a href="plaza.html" onclick="return confirm('전투방에서 나갈까요? 방장이 나가면 전투가 초기화돼요.')">← 거리로</a> · <span id="info"></span> · <a href="index.html?manage" target="_blank">시트 관리(새 탭)</a><br><span id="here"></span></p>
-<div id="setup" hidden><label><input type="checkbox" id="wallmode"> 장애물 배치 (칸 누르기)</label> <button id="wallclear">장애물 모두 지우기</button><br><label>전투 방식 <select id="mode"><option value="mob">크리쳐 전투</option><option value="pvp">히어로 vs 빌런</option></select></label><br><b>등장 크리쳐 (마리 수)</b> </div>
+<div id="setup" hidden><label><input type="checkbox" id="wallmode"> 장애물 배치 (칸 누르기)</label> <button id="wallclear">장애물 모두 지우기</button><br><label>전투 방식 <select id="mode"><option value="mob">크리쳐 전투</option><option value="pvp">히어로 vs 빌런</option></select></label><br><label>크리쳐 HP <select id="hpx"><option value="0.5">50% (짧게)</option><option value="0.75" selected>75% (30분 목표)</option><option value="1">100%</option><option value="1.5">150%</option></select></label><br><b>등장 크리쳐 (마리 수)</b> </div>
 <div id="main" hidden>
 <div id="left">
 <p id="order"></p>
@@ -173,7 +173,7 @@ function start() {
         const x = 7 + Math.floor(Math.random() * (COLS - 6 - c.size));
         const y = Math.floor(Math.random() * (ROWS + 1 - c.size));
         if (!free(c, x, y)) continue;
-        units.push(ready({...c, name:c.name + (count > 1 ? n : ""), x, y, team:"mob", marks:[], count:0}));
+        units.push(ready({...c, name:c.name + (count > 1 ? n : ""), x, y, hp:Math.round(c.hp * Number($("hpx").value)), team:"mob", marks:[], count:0}));
         break;
       }
   units.forEach((u, i) => u.id = i);
@@ -438,6 +438,7 @@ function watchHp() {
     const e = effects[battle + ":" + u.id] ??= {hp:u.hp, diff:0, at:0};
     if (e.hp === u.hp) continue;
     e.diff = u.hp - e.hp; e.hp = u.hp; e.at = Date.now();
+    if (u.hp === 0) showBanner("💥 " + u.name + " 쓰러짐!", 2500);
     beep(e.diff < 0);
   }
 }
@@ -455,6 +456,17 @@ function drawNumbers() {
     const text = (e.diff > 0 ? "+" : "") + e.diff;
     ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
   }
+}
+// 화면 가운데 큰 알림
+let banner = null, endedBattle = 0;
+const showBanner = (text, ms) => banner = {text, until:Date.now() + ms};
+function drawBanner() {
+  if (over && endedBattle !== battle) { endedBattle = battle; showBanner($("msg").textContent, 6000); }
+  if (!banner || Date.now() > banner.until) return;
+  const y = ROWS*S/2;
+  box("#000b", 0, y - 34, COLS*S, 68);
+  ctx.font = "bold 28px sans-serif"; ctx.textAlign = "center";
+  ctx.fillStyle = "#ffe14d"; ctx.fillText(banner.text, COLS*S/2, y + 10);
 }
 function drawWalls() {
   for (const k of walls) {
@@ -535,6 +547,7 @@ function draw() {
   }
   drawNumbers();
   units.forEach(bubble);
+  drawBanner();
   requestAnimationFrame(draw);
 }
 
