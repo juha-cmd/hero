@@ -3,25 +3,45 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>광장</title>
+<title>거리</title>
 <style>
 :root{color-scheme:light dark;--bg:#dfe8dc;--ink:#233027;--panel:#f7faf4}
 @media(prefers-color-scheme:dark){:root{--bg:#19221d;--ink:#e3ecdf;--panel:#26332b}}
 body{margin:0;padding:10px;background:var(--bg);color:var(--ink);font-family:"Malgun Gothic",sans-serif;text-align:center}
-canvas{width:min(100%,calc((100vh - 250px)*15/11));min-width:min(100%,420px);border:4px solid var(--ink);image-rendering:pixelated;cursor:pointer}
+canvas{width:min(100%,calc((100vh - 250px)*24/16));min-width:min(100%,420px);border:4px solid var(--ink);image-rendering:pixelated;cursor:pointer}
 input,button{padding:8px;font:inherit}
+#gate{background:var(--panel);border:3px solid var(--ink);padding:8px;margin:6px auto;max-width:520px}
 #chat{height:16vh;min-height:90px;overflow:auto;max-width:640px;margin:6px auto;padding:8px;text-align:left;background:var(--panel)}
 a{color:inherit}
 </style>
 </head>
 <body>
-<p><a href="index.html">← 처음으로</a> · <span id="msg">연결 중...</span></p>
-<canvas id="game" width="960" height="704" aria-label="광장"></canvas>
+<p><b id="place"></b> · <span id="msg">연결 중...</span> · <a href="index.html?lobby">메뉴(닉네임·전투 기록)</a></p>
+<div id="gate" hidden><b>전투 입장</b><br><input id="code" maxlength="20" placeholder="참여 코드">
+<button id="go">입장</button> <button id="make" hidden>방 만들기</button> <button id="close">닫기</button></div>
+<canvas id="game" width="1536" height="1024" aria-label="지도"></canvas>
 <div><input id="say" maxlength="40" placeholder="채팅 입력 후 Enter"> <button id="send">말하기</button></div>
+<div id="emotes"><button>♥</button> <button>!</button> <button>?</button> <button>zzz</button> <button>^^</button> <button id="dice">🎲 주사위</button> <button id="board-open">📋 게시판</button></div>
+<div id="board" hidden><textarea id="body" maxlength="300" rows="2" style="width:80%" placeholder="게시글 (300자)"></textarea><br>
+<button id="post">올리기</button> <button id="board-close">닫기</button><div id="posts" style="max-height:30vh;overflow:auto;text-align:left"></div></div>
 <div id="chat"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.js"></script>
 <script>
-const COLS = 15, ROWS = 11, S = 32;
+const COLS = 24, ROWS = 16, S = 32;
+// ▼ 장소: 이름, 바닥색, 문 [x, y, 가로, 세로, 이름표, 갈 곳, 도착 x, 도착 y]
+const MAPS = {
+  street: {name:"거리", floor:["#9b9ba3","#a5a5ad"], doors:[
+    [2,1,5,3,"히어로 본부","hero",11,12], [17,1,5,3,"빌런 본부","villain",11,12], [10,12,4,3,"⚔ 전투 입구","battle"]]},
+  hero: {name:"히어로 본부 · 로비", floor:["#c4d8ee","#d0e1f4"], doors:[
+    [10,14,4,2,"거리로","street",4,5], [0,6,2,4,"훈련장","train",20,8], [22,6,2,4,"휴게실","heroRest",3,8]]},
+  train: {name:"히어로 본부 · 훈련장", floor:["#c9b48c","#d4c29c"], doors:[[22,6,2,4,"로비","hero",3,8]]},
+  heroRest: {name:"히어로 본부 · 휴게실", floor:["#e6d3c0","#eeddcc"], doors:[[0,6,2,4,"로비","hero",20,8]]},
+  villain: {name:"빌런 본부 · 홀", floor:["#4f4560","#584d6b"], doors:[
+    [10,14,4,2,"거리로","street",19,5], [0,6,2,4,"작전실","plan",20,8], [22,6,2,4,"아지트","den",3,8]]},
+  plan: {name:"빌런 본부 · 작전실", floor:["#5c4a4a","#665353"], doors:[[22,6,2,4,"홀","villain",3,8]]},
+  den: {name:"빌런 본부 · 아지트", floor:["#3f4a55","#475360"], doors:[[0,6,2,4,"홀","villain",20,8]]},
+};
+// ▲
 const $ = id => document.getElementById(id);
 const canvas = $("game"), ctx = canvas.getContext("2d");
 ctx.setTransform(2, 0, 0, 2, 0, 0);
@@ -29,7 +49,7 @@ const box = (color, x, y, w, h) => { ctx.fillStyle = color; ctx.fillRect(x, y, w
 const db = supabase.createClient("https://uizrvhujjxugezkbicrx.supabase.co",
                                  "sb_publishable_PJu5FPP5IYUfw6Xr27qKFg_EF77_tq0");
 const people = {}; // 광장에 있는 사람들
-let me, channel;
+let me, channel, arrived = true, isGm = false, side = null;
 
 function bubble(u) {
   if (!u.says || Date.now() > u.until) return;
@@ -72,14 +92,21 @@ function bubble(u) {
   ctx.restore();
 }
 const send = (event, payload) => channel.send({type:"broadcast", event, payload});
-const tellPlace = () => send("pos", {id:me.id, name:me.name, color:me.color, x:me.x, y:me.y});
+const tellPlace = () => send("pos", {id:me.id, name:me.name, color:me.color, area:me.area, x:me.x, y:me.y});
 function place(p) {
-  const old = people[p.id];
-  people[p.id] = {...old, ...p, size:1, px:old ? old.px : p.x, py:old ? old.py : p.y, seen:Date.now()};
+  const old = people[p.id]?.area === p.area ? people[p.id] : null;
+  people[p.id] = {...people[p.id], ...p, size:1, px:old ? old.px : p.x, py:old ? old.py : p.y, seen:Date.now()};
+}
+function arrive(p) {
+  place(p);
+  // 같은 칸이 되면 한 명이 옆으로
+  if (me && p.id < me.id && p.area === me.area && p.x === me.x && p.y === me.y) {
+    Object.assign(me, freeSpot(me.x, me.y)); place(me); tellPlace();
+  }
 }
 function chat({id, text}) {
   const u = people[id];
-  if (!u) return;
+  if (!u || u.area !== me?.area) return;
   u.says = String(text).slice(0, 40); u.until = Date.now() + 5000;
   const line = document.createElement("div");
   line.textContent = u.name + ": " + u.says;
@@ -95,52 +122,158 @@ function say() {
 }
 $("send").onclick = say;
 $("say").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) say(); };
+const others = () => Object.values(people).filter(u => u.id !== me.id && u.area === me.area && Date.now() - u.seen < 20000);
+const takenBy = (x, y) => others().find(u => u.x === x && u.y === y);
+// 비어 있는 가장 가까운 칸
+function freeSpot(x, y) {
+  for (let r = 0; r < COLS; r++)
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++) {
+        const a = x + dx, b = y + dy;
+        if (a >= 0 && b >= 0 && a < COLS && b < ROWS && !takenBy(a, b)) return {x:a, y:b};
+      }
+  return {x, y};
+}
 canvas.onclick = e => {
   if (!me) return;
-  me.x = Math.floor(e.offsetX / canvas.clientWidth * COLS);
-  me.y = Math.floor(e.offsetY / canvas.clientHeight * ROWS);
+  const x = Math.floor(e.offsetX / canvas.clientWidth * COLS);
+  const y = Math.floor(e.offsetY / canvas.clientHeight * ROWS);
+  const hit = takenBy(x, y) || (x === me.x && y === me.y ? me : null);
+  if (hit) { poke({id:hit.id}); send("poke", {id:hit.id}); return; } // 캐릭터를 누르면 도잉
+  Object.assign(me, {x, y});
+  arrived = false;
+  $("gate").hidden = true;
   place(me);
   tellPlace();
 };
+function poke({id}) { if (people[id]) people[id].poked = Date.now(); }
+function emote({id, mark}) {
+  const u = people[id];
+  if (u) Object.assign(u, {mark:String(mark).slice(0, 4), markAt:Date.now(), poked:Date.now()});
+}
+document.querySelectorAll("#emotes button:not([id])").forEach(b => b.onclick = () => {
+  if (!me) return;
+  const m = {id:me.id, mark:b.textContent};
+  emote(m); send("emote", m);
+});
+$("dice").onclick = () => {
+  if (!me) return;
+  const text = "🎲 주사위(1~100): " + (1 + Math.floor(Math.random() * 100));
+  send("chat", {id:me.id, text}); chat({id:me.id, text});
+};
+async function loadPosts() {
+  const {data, error} = await db.from("posts").select().order("id", {ascending:false}).limit(30);
+  if (error) return $("posts").textContent = "못 읽었어요: " + error.message;
+  $("posts").replaceChildren(...data.map(p => {
+    const d = document.createElement("p");
+    d.textContent = p.name + " (" + new Date(p.created_at).toLocaleDateString("ko-KR") + "): " + p.body + " ";
+    if (isGm || p.author === me.id) {
+      const b = document.createElement("button");
+      b.textContent = "삭제";
+      b.onclick = async () => { if (confirm("삭제할까요?")) { await db.from("posts").delete().eq("id", p.id); loadPosts(); } };
+      d.append(b);
+    }
+    return d;
+  }));
+}
+$("board-open").onclick = () => { if (me) { $("board").hidden = false; loadPosts(); } };
+$("board-close").onclick = () => $("board").hidden = true;
+$("post").onclick = async () => {
+  const body = $("body").value.trim();
+  if (!me || !body) return;
+  const {error} = await db.from("posts").insert({name:me.name, body});
+  if (error) return alert("올리지 못했어요: " + error.message);
+  $("body").value = "";
+  loadPosts();
+};
+
+// 문에 도착하면 장소 이동
+function checkDoor() {
+  const door = MAPS[me.area].doors.find(([x, y, w, h]) => me.x >= x && me.x < x + w && me.y >= y && me.y < y + h);
+  if (!door) return;
+  const [, , , , , to, tx, ty] = door;
+  if (to === "battle") { $("gate").hidden = false; return; }
+  const need = ["hero", "train", "heroRest"].includes(to) ? "hero" : ["villain", "plan", "den"].includes(to) ? "villain" : null;
+  if (need && side !== need && !isGm) return $("msg").textContent = (need === "hero" ? "히어로" : "빌런") + " 소속만 들어갈 수 있어요.";
+  me.area = to;
+  Object.assign(me, freeSpot(tx, ty));
+  delete people[me.id].px;
+  people[me.id] = {...me, size:1, px:me.x, py:me.y};
+  $("chat").textContent = "";
+  tellPlace();
+}
+const battle = extra => {
+  const code = $("code").value.trim();
+  if (code) location.href = "index.html?room=" + encodeURIComponent(code) + extra;
+};
+$("go").onclick = () => battle("");
+$("make").onclick = () => battle("&host=1");
+$("close").onclick = () => $("gate").hidden = true;
 
 function draw() {
   for (let y = 0; y < ROWS; y++)
-    for (let x = 0; x < COLS; x++) box((x + y) % 2 ? "#c9b48c" : "#d4c29c", x*S, y*S, S, S);
-  const list = Object.values(people).filter(u => u.id === me?.id || Date.now() - u.seen < 20000);
+    for (let x = 0; x < COLS; x++) box(MAPS[me?.area || "street"].floor[(x + y) % 2], x*S, y*S, S, S);
+  const map = MAPS[me?.area || "street"];
+  $("place").textContent = map.name;
+  for (const [x, y, w, h, label, to] of map.doors) {
+    box("#2b2b33", x*S, y*S, w*S, h*S);
+    box(to === "battle" ? "#e8b23a" : to.startsWith("v") || to === "plan" || to === "den" ? "#7b3f8c" : "#3b6fd4", x*S+4, y*S+4, w*S-8, h*S-8);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(label, (x + w/2)*S, (y + h/2)*S + 4);
+  }
+  const list = Object.values(people).filter(u => u.area === me?.area && (u.id === me.id || Date.now() - u.seen < 20000));
   for (const u of list) {
     const go = (a, b) => a + Math.max(-0.1, Math.min(0.1, b - a));
     u.px = go(u.px, u.x); u.py = go(u.py, u.y);
     const x = u.px*S, y = u.py*S;
+    ctx.save();
+    const t = (Date.now() - (u.poked || 0)) / 600;
+    if (t < 1) {
+      const k = Math.sin(t * 18) * 0.3 * (1 - t);
+      ctx.translate(x+16, y+31); ctx.scale(1 + k, 1 - k); ctx.translate(-x-16, -y-31);
+    }
     box("#0003", x+7, y+28, 18, 3);
     box("#6b3f2a", x+8, y+4, 16, 13); box("#f6c9a0", x+10, y+9, 12, 9);
     box(u.color, x+10, y+18, 12, 9);
     box("#222", x+12, y+12, 2, 3); box("#222", x+18, y+12, 2, 3);
     ctx.fillStyle = "#222"; ctx.font = "9px sans-serif"; ctx.textAlign = "center";
     ctx.fillText(u.name, x+16, y+36);
+    ctx.restore();
+    if (Date.now() - (u.markAt || 0) < 2500) {
+      ctx.font = "bold 16px sans-serif"; ctx.fillStyle = "#d9266b"; ctx.fillText(u.mark, x+16, y-4);
+    }
   }
   list.forEach(bubble);
+  const self = me && people[me.id];
+  if (self && !arrived && self.px === me.x && self.py === me.y) { arrived = true; checkDoor(); }
   requestAnimationFrame(draw);
 }
 
 async function start() {
   const {data:{session}} = await db.auth.getSession();
-  if (!session) return $("msg").textContent = "먼저 처음 화면에서 로그인해 주세요.";
+  if (!session) return location.replace("index.html");
   const id = session.user.id;
   const {data} = await db.from("profiles").select().eq("id", id).single();
   const colors = ["#3b6fd4", "#d4763b", "#3a9d6b", "#b7569b", "#8e5bd0", "#c4434f"];
   const mine = {id, name:data?.nick || "러너", color:colors[parseInt(id.slice(0, 4), 16) % colors.length],
-                x:Math.floor(Math.random()*COLS), y:Math.floor(Math.random()*(ROWS-1))};
+                area:"street", x:9 + Math.floor(Math.random()*6), y:7 + Math.floor(Math.random()*3)};
+  isGm = !!data?.is_gm;
+  const sheet = await db.from("sheets").select("data").eq("owner", id).limit(1);
+  side = sheet.data?.[0] ? sheet.data[0].data.side || "hero" : null;
+  $("make").hidden = !isGm;
   await db.realtime.setAuth();
   channel = db.channel("plaza", {config:{private:true}});
   channel
-    .on("broadcast", {event:"pos"}, ({payload}) => place(payload))
+    .on("broadcast", {event:"pos"}, ({payload}) => arrive(payload))
+    .on("broadcast", {event:"poke"}, ({payload}) => poke(payload))
+    .on("broadcast", {event:"emote"}, ({payload}) => emote(payload))
     .on("broadcast", {event:"who"}, tellPlace)
     .on("broadcast", {event:"chat"}, ({payload}) => chat(payload))
     .subscribe(status => {
-      if (status !== "SUBSCRIBED") return $("msg").textContent = "광장에 들어갈 수 없어요 (" + status + ")";
+      if (status !== "SUBSCRIBED") return $("msg").textContent = "아직 입장할 수 없어요. 방장이 시트를 연결했는지 확인해 주세요. (" + status + ")";
       me = mine;
       place(me); tellPlace(); send("who", {});
-      $("msg").textContent = "광장 · 바닥을 눌러 걸어보세요";
+      $("msg").textContent = "바닥을 눌러 걷고, 문을 밟으면 이동해요";
     });
   setInterval(() => { if (me) tellPlace(); }, 8000);
 }

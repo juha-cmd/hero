@@ -46,12 +46,12 @@ canvas{box-sizing:border-box;width:min(100%,calc((100vh - 220px) * 15 / 11));min
 <button id="login">로그인</button><button id="signup">가입하기</button></div>
 <div id="enter" hidden><p id="hello"></p><input id="room" placeholder="방 코드" maxlength="20">
 <button id="host" hidden>방 만들기 (방장)</button><button id="join">입장하기</button><button id="logout">로그아웃</button>
-<p><a href="plaza.html"><button>광장 가기</button></a></p>
+<p><a href="plaza.html"><button>거리로 가기</button></a> <a id="managelink" href="index.html?manage" hidden><button>캐릭터 시트 관리</button></a></p>
 <p><input id="newnick" placeholder="새 닉네임" maxlength="10"><button id="rename">닉네임 바꾸기</button></p>
-<p><button id="logs-load">지난 전투 기록</button> <select id="logs-list" hidden></select> <button id="logs-down" hidden>파일로 저장</button></p>
+<p><button id="logs-load">지난 전투 기록</button> <select id="logs-list" hidden></select> <button id="logs-down" hidden>파일로 저장</button> <button id="logs-del" hidden>이 기록 삭제</button></p>
 <pre id="logs-view" style="max-height:40vh;overflow:auto;text-align:left;white-space:pre-wrap"></pre></div>
 <p id="lobbymsg" role="status"></p></div>
-<p id="bar" hidden><span id="info"></span><br><span id="here"></span></p>
+<p id="bar" hidden><a href="plaza.html" onclick="return confirm('전투방에서 나갈까요? 방장이 나가면 전투가 초기화돼요.')">← 거리로</a> · <span id="info"></span> · <a href="index.html?manage" target="_blank">시트 관리(새 탭)</a><br><span id="here"></span></p>
 <div id="setup" hidden><label><input type="checkbox" id="wallmode"> 장애물 배치 (칸 누르기)</label> <button id="wallclear">장애물 모두 지우기</button><br><b>등장 크리쳐 (마리 수)</b> </div>
 <div id="main" hidden>
 <div id="left">
@@ -187,14 +187,10 @@ function cards() {
 const skill = u => pick === 2 ? KIT : u.skills[pick];
 // 사용한 키트는 시트에서도 빼서 저장 (방장 화면에서만 실행)
 async function spend(sid) {
-  const r = runners.find(r => r.sid === sid);
-  if (!r) return;
-  r.kit = Math.max(0, (r.kit || 0) - 1);
-  const d = drafts.find(d => d.sid === sid);
-  if (d) d.kit = r.kit;
-  sheets();
-  const {sid:_, owner, ...data} = r;
-  const {error} = await db.from("sheets").update({data}).eq("id", sid);
+  const {data:row, error:readError} = await db.from("sheets").select("data").eq("id", sid).single();
+  if (readError) return log("키트 개수 저장 실패: " + readError.message);
+  row.data.kit = Math.max(0, (row.data.kit || 0) - 1);
+  const {error} = await db.from("sheets").update({data:row.data}).eq("id", sid);
   if (error) log("키트 개수 저장 실패: " + error.message);
 }
 function attackSpots(u) {
@@ -519,7 +515,7 @@ function draw() {
 }
 
 $("end").onclick = () => act("end");
-$("reset").onclick = start;
+$("reset").onclick = async () => { await loadSheets(); start(); }; // 최신 시트로 시작
 
 // ── 채팅 ──
 function bubble(u) {
@@ -622,6 +618,8 @@ function sheets() {
     field(box, r, "agi", "민첩", "number", null, 0, 5);
     field(box, r, "color", "옷 색", "color");
     r.kit ??= 0;
+    r.side ??= "hero";
+    field(box, r, "side", "소속", "", [["hero", "히어로"], ["villain", "빌런"]]);
     field(box, r, "kit", "응급키트 개수", "number", null, 0, 99);
     field(box, r, "limit", "궁극기 횟수", "number", null, 0, 99);
     r.skills.forEach((k, n) => {
@@ -671,8 +669,9 @@ $("save").onclick = async () => {
   const gone = runners.filter(r => r.sid && !drafts.some(d => d.sid === r.sid)).map(r => r.sid);
   let {error} = await db.from("sheets").upsert(rows);
   if (!error && gone.length) ({error} = await db.from("sheets").delete().in("id", gone));
-  if (!error) runners = structuredClone(drafts);
+  if (!error) await loadSheets();
   $("msg").textContent = error ? "저장 실패: " + error.message : "시트 저장 완료! 다음 전투부터 적용돼요.";
+  if ($("main").hidden) alert($("msg").textContent);
 };
 sheets();
 // ── 계정과 방 접속 (방장 브라우저가 게임을 진행) ──
@@ -689,9 +688,21 @@ async function loggedIn() {
   if (error) return tell("계정 정보를 못 읽었어요: " + error.message);
   profile = data; nick = data.nick;
   $("auth").hidden = true; $("enter").hidden = false;
-  $("host").hidden = !profile.is_gm;
+  $("host").hidden = $("managelink").hidden = !profile.is_gm;
   $("hello").textContent = nick + "님, 어서 오세요!";
   tell("");
+  // 거리의 전투 입구에서 왔으면 바로 입장, ?lobby는 메뉴, 그 외에는 거리로
+  const q = new URLSearchParams(location.search);
+  if (q.has("manage") && profile.is_gm) { // 전투 없이 시트만 관리
+    $("lobby").hidden = true;
+    const link = Object.assign(document.createElement("a"), {href:"plaza.html", textContent:"← 거리로"});
+    document.body.append(link, $("gm"));
+    $("gm").hidden = false; $("gm").open = true;
+    loadSheets();
+  } else if (q.get("room")) {
+    $("room").value = q.get("room");
+    if (!$("host").disabled) enter(q.has("host") && profile.is_gm);
+  } else if (!q.has("lobby")) location.replace("plaza.html");
 }
 async function sign(isNew) {
   const email = $("email").value.trim(), password = $("pw").value;
@@ -752,7 +763,27 @@ function onAction({user_id, type, arg}) {
   }
   if (order && !over && owners[me().id] === user_id) { apply(type, arg); sync(); }
 }
+let idleKey = "", idleSince = 0;
+function autoAct() {
+  if (!isHost || !order || over || me().team !== "hero") return;
+  const key = battle + ":" + turn + ":" + me().id;
+  if (key !== idleKey) { idleKey = key; idleSince = Date.now(); }
+  if (Date.now() - idleSince < 300000) return;
+  const u = me(), cells = [...moveCells(u)].map(k => k.split(",").map(Number));
+  pick = 0;
+  log(u.name + " 5분 동안 입력이 없어 자동 행동");
+  for (const [x, y] of [[u.x, u.y], ...cells])
+    for (const dir of [1, 0, 2, 3]) {
+      Object.assign(u, {x, y, dir});
+      if (targets(u).length) { useSkill(u); next(); return sync(); }
+    }
+  const far = ([x, y]) => Math.min(...alive("mob").map(m => gap(m, x, y)[0] + gap(m, x, y)[1]));
+  [u.x, u.y] = [from, ...cells].sort((a, b) => far(a) - far(b))[0];
+  next(); sync();
+}
+setInterval(autoAct, 5000);
 function apply(type, arg) {
+  idleSince = Date.now();
   const u = me();
   if (type === "move") {
     const [x, y] = arg;
@@ -852,9 +883,20 @@ $("logs-load").onclick = async () => {
   saved = data;
   $("logs-list").replaceChildren(...data.map((r, i) => new Option(title(r), i)));
   $("logs-list").hidden = $("logs-down").hidden = false;
+  $("logs-del").hidden = !profile.is_gm;
   showLog();
 };
 $("logs-list").onchange = showLog;
+$("logs-del").onclick = async () => {
+  const r = saved[$("logs-list").value];
+  if (!confirm("삭제하면 되돌릴 수 없어요.\n" + title(r))) return;
+  const {data, error} = await db.from("battle_logs").delete().eq("id", r.id).select();
+  if (error || !data.length) return tell("삭제하지 못했어요. " + (error ? error.message : "권한을 확인해 주세요."));
+  $("logs-view").textContent = "";
+  $("logs-list").hidden = $("logs-down").hidden = $("logs-del").hidden = true;
+  await $("logs-load").onclick();
+  tell("삭제했어요.");
+};
 $("logs-down").onclick = () => {
   const r = saved[$("logs-list").value];
   const a = document.createElement("a");
