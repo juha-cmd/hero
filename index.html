@@ -58,7 +58,7 @@ canvas{box-sizing:border-box;width:min(100%,calc((100vh - 220px) * 15 / 11));min
 <p id="order"></p>
 <p id="msg" role="status"></p>
 <canvas id="game" width="480" height="352" aria-label="15x11 전투판"></canvas>
-<div>공격 방향 <button data-dir="3">◀</button><button data-dir="0">▲</button><button data-dir="2">▼</button><button data-dir="1">▶</button><br><button id="s3">평타</button><button id="s0"></button><button id="s1"></button><button id="s2"></button><button id="use">사용</button><button id="sound">🔊 소리</button><button id="end">턴 끝내기</button><button id="reset" hidden>전투 시작 / 다시 시작</button></div>
+<div>공격 방향 <button data-dir="3">◀</button><button data-dir="0">▲</button><button data-dir="2">▼</button><button data-dir="1">▶</button><br><button id="s3">기본 공격</button><button id="s0"></button><button id="s1"></button><button id="s2"></button><button id="use">사용</button><button id="sound">🔊 소리</button><button id="end">턴 끝내기</button><button id="reset" hidden>전투 시작 / 다시 시작</button></div>
 <p>🔵 점: 내 이동 · 🟥 빨간 칸: 크리쳐 공격 예고 · 🟨 노란 테두리: 내 기술 범위</p>
 </div>
 <div id="right">
@@ -104,7 +104,7 @@ let units, order, turn, over, timer, pick = 0, from;
 let walls = [], battle = 0; // 장애물 칸("x,y"), 몇 번째 전투인지
 const KIT = {name:"응급키트", type:"heal", min:20, max:30,
              pattern:[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]};
-const BASIC = {name:"평타", type:"atk", min:10, max:15, pattern:FRONT}; // 딜러처럼 앞쪽 범위 공격
+const BASIC = {name:"기본 공격", type:"atk", min:10, max:15, pattern:[[1,0]]}; // 정면 한 칸
 const wallAt = (x, y) => walls.includes(x + "," + y);
 // 공격하는 몸에서 목표 칸까지 가는 길에 장애물이 있는지
 function blocked(u, x, y) {

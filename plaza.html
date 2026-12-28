@@ -60,6 +60,9 @@ const MAPS = {
 };
 // ▲
 const BOARD = {x:4, y:8, w:3, h:2};
+// ▼ 벤치: 장소마다 [왼쪽 x, y] (한 개에 3명)
+const BENCHES = {street:[[16,9]], heroRest:[[8,7],[13,7]], den:[[10,9]]};
+const isSeat = (area, x, y) => (BENCHES[area] || []).some(([bx, by]) => y === by && x >= bx && x < bx + 3);
 const onBoard = (area, x, y) => area === "street" && x >= BOARD.x && x < BOARD.x + BOARD.w && y >= BOARD.y && y < BOARD.y + BOARD.h;
 const $ = id => document.getElementById(id);
 const canvas = $("game"), ctx = canvas.getContext("2d");
@@ -332,11 +335,17 @@ function draw() {
     ctx.fillStyle = "#222"; ctx.font = "bold 10px sans-serif"; ctx.textAlign = "center";
     ctx.fillText("게시판", x + w/2, y + 2);
   }
+  for (const [bx, by] of BENCHES[me?.area || "street"] || []) {
+    const x = bx*S, y = by*S;
+    box("#7a4a26", x+2, y+8, 3*S-4, 8); box("#a96d3b", x+2, y+20, 3*S-4, 8);
+    box("#4a2e18", x+8, y+28, 6, 4); box("#4a2e18", x+3*S-14, y+28, 6, 4);
+  }
   const list = Object.values(people).filter(u => u.area === me?.area && (u.id === me.id || Date.now() - u.seen < 20000));
   for (const u of list) {
     const go = (a, b) => a + Math.max(-0.1, Math.min(0.1, b - a));
     u.px = go(u.px, u.x); u.py = go(u.py, u.y);
-    const x = u.px*S, y = u.py*S;
+    const sit = isSeat(me.area, u.x, u.y) && u.px === u.x && u.py === u.y;
+    const x = u.px*S, y = u.py*S + (sit ? 4 : 0);
     ctx.save();
     const t = (Date.now() - (u.poked || 0)) / 600;
     if (t < 1) {
@@ -346,6 +355,7 @@ function draw() {
     box("#0003", x+7, y+28, 18, 3);
     box("#6b3f2a", x+8, y+4, 16, 13); box("#f6c9a0", x+10, y+9, 12, 9);
     box(u.color, x+10, y+18, 12, 9);
+    if (sit) { box("#333", x+10, y+26, 5, 6); box("#333", x+17, y+26, 5, 6); }
     box("#222", x+12, y+12, 2, 3); box("#222", x+18, y+12, 2, 3);
     ctx.fillStyle = "#222"; ctx.font = "9px sans-serif"; ctx.textAlign = "center";
     ctx.fillText(u.name, x+16, y+36);
