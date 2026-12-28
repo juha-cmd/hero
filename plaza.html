@@ -20,9 +20,11 @@ a{color:inherit}
 #side #chat{flex:1;height:55vh;margin:0}
 #board{position:fixed;inset:5vh 5vw;overflow:auto;background:var(--panel);border:4px solid var(--ink);padding:12px;z-index:5}
 #body{width:90%}
-#posts{text-align:left;max-width:640px;margin:auto}
-#posts p{border-top:2px solid var(--ink);padding-top:8px;white-space:pre-wrap}
-#posts img{display:block;max-width:100%}
+#scroll{overflow:auto;height:65vh;border:8px solid #8a6a4a;background:#f7f8f4}
+#posts{position:relative;width:1400px;height:900px;text-align:left}
+.note{position:absolute;width:180px;padding:8px;background:#fff3a8;color:#222;box-shadow:2px 3px 6px #0005;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;user-select:none}
+.note.mine{cursor:grab;touch-action:none}
+.note img{display:block;max-width:100%;pointer-events:none}
 </style>
 </head>
 <body>
@@ -31,13 +33,15 @@ a{color:inherit}
 <button id="go">입장</button> <button id="make" hidden>방 만들기</button> <button id="close">닫기</button></div>
 <div id="wrap">
 <div id="left"><canvas id="game" width="1536" height="1024" aria-label="지도"></canvas>
-<div id="emotes"><button>♥</button> <button>!</button> <button>?</button> <button>zzz</button> <button>^^</button> <button id="dice">🎲 주사위</button></div></div>
-<div id="side"><div id="chat"></div><input id="say" maxlength="40" placeholder="채팅 입력 후 Enter"><button id="send">말하기</button></div>
+<div id="emotes"><button>♥</button> <button>!</button> <button>?</button> <button>zzz</button> <button>^^</button> <button id="dice">🎲 주사위</button> <button id="rps-open">✊ 가위바위보</button></div></div>
+<div id="side"><div id="rps" hidden><b id="rps-title"></b><br><select id="rival" aria-label="상대"></select>
+<span><button data-hand="0">✌ 가위</button> <button data-hand="1">✊ 바위</button> <button data-hand="2">✋ 보</button></span> <button id="rps-close">닫기</button></div><div id="chat"></div><input id="say" maxlength="40" placeholder="채팅 입력 후 Enter"><button id="send">말하기</button></div>
 </div>
 <div id="board" hidden><b>📋 게시판</b> <button id="board-close">닫기</button><br>
 <textarea id="body" maxlength="300" rows="2" placeholder="글 (300자)"></textarea><br>
 <input id="photo" type="file" accept="image/*" aria-label="사진 첨부"> <button id="post">올리기</button>
-<div id="posts"></div></div>
+<small>내 글은 끌어서 옮길 수 있어요.</small>
+<div id="scroll"><div id="posts"></div></div></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.js"></script>
 <script>
 const COLS = 24, ROWS = 16, S = 32;
@@ -122,7 +126,7 @@ function arrive(p) {
 function chat({id, text}) {
   const u = people[id];
   if (!u || u.area !== me?.area) return;
-  u.says = String(text).slice(0, 40); u.until = Date.now() + 5000;
+  u.says = String(text).slice(0, 60); u.until = Date.now() + 5000;
   const line = document.createElement("div");
   line.textContent = u.name + ": " + u.says;
   $("chat").append(line);
@@ -182,21 +186,76 @@ $("dice").onclick = () => {
   const text = "🎲 주사위(1~100): " + (1 + Math.floor(Math.random() * 100));
   send("chat", {id:me.id, text}); chat({id:me.id, text});
 };
+// ── 가위바위보 ──
+const HANDS = ["✌", "✊", "✋"];
+let challenge = null; // 나에게 온 도전
+function openRps(title, list) {
+  $("rps-title").textContent = title;
+  $("rival").replaceChildren(...list.map(u => new Option(u.name, u.id)));
+  $("rps").hidden = false;
+}
+$("rps-open").onclick = () => {
+  if (!me) return;
+  const list = others();
+  if (!list.length) return $("msg").textContent = "같은 장소에 상대가 없어요.";
+  challenge = null;
+  openRps("상대를 고르고 손을 내세요", list);
+};
+function onRps(p) {
+  if (!me || p.to !== me.id || !people[p.from]) return;
+  challenge = p;
+  openRps(people[p.from].name + " 님의 도전! 손을 내세요", [people[p.from]]);
+}
+document.querySelectorAll("[data-hand]").forEach(b => b.onclick = () => {
+  const hand = +b.dataset.hand, to = $("rival").value;
+  if (challenge) { // 받은 쪽에서 결과를 계산해 모두에게 알림
+    const a = people[challenge.from]?.name || "상대", diff = (hand - challenge.hand + 3) % 3;
+    const text = "🎮" + a + HANDS[challenge.hand] + " vs " + me.name + HANDS[hand] + " → " + (diff === 0 ? "비김" : (diff === 1 ? me.name : a) + " 승!");
+    send("chat", {id:me.id, text}); chat({id:me.id, text});
+    challenge = null;
+  } else {
+    send("rps", {from:me.id, to, hand});
+    $("msg").textContent = "도전을 보냈어요. 상대를 기다리는 중...";
+  }
+  $("rps").hidden = true;
+});
+$("rps-close").onclick = () => { $("rps").hidden = true; challenge = null; };
+
 async function loadPosts() {
-  const {data, error} = await db.from("posts").select().order("id", {ascending:false}).limit(10);
+  const {data, error} = await db.from("posts").select().order("id", {ascending:false}).limit(30);
   if (error) return $("posts").textContent = "못 읽었어요: " + error.message;
-  $("posts").replaceChildren(...data.map(p => {
-    const d = document.createElement("p");
-    d.textContent = p.name + " (" + new Date(p.created_at).toLocaleDateString("ko-KR") + "): " + p.body + " ";
-    if (p.image?.startsWith("data:image/jpeg;base64,")) d.append(Object.assign(document.createElement("img"), {src:p.image, alt:"첨부 사진"}));
-    if (isGm || p.author === me.id) {
-      const b = document.createElement("button");
-      b.textContent = "삭제";
-      b.onclick = async () => { if (confirm("삭제할까요?")) { await db.from("posts").delete().eq("id", p.id); loadPosts(); } };
-      d.append(b);
-    }
-    return d;
-  }));
+  $("posts").replaceChildren(...data.reverse().map(note));
+}
+function note(p) {
+  const d = document.createElement("div");
+  const can = isGm || p.author === me.id;
+  d.className = "note" + (can ? " mine" : "");
+  d.style.left = p.x + "px"; d.style.top = p.y + "px";
+  d.textContent = p.name + "\n" + p.body;
+  if (p.image?.startsWith("data:image/jpeg;base64,")) d.append(Object.assign(document.createElement("img"), {src:p.image, alt:"첨부 사진"}));
+  if (!can) return d;
+  const del = Object.assign(document.createElement("button"), {textContent:"삭제"});
+  del.onclick = async () => { if (confirm("삭제할까요?")) { await db.from("posts").delete().eq("id", p.id); loadPosts(); } };
+  d.append(del);
+  let grab = null;
+  d.onpointerdown = e => {
+    if (e.target === del) return;
+    grab = {x:e.clientX - d.offsetLeft, y:e.clientY - d.offsetTop};
+    d.setPointerCapture(e.pointerId);
+    d.style.zIndex = 2;
+  };
+  d.onpointermove = e => {
+    if (!grab) return;
+    d.style.left = Math.round(Math.max(0, Math.min(1200, e.clientX - grab.x))) + "px";
+    d.style.top = Math.round(Math.max(0, Math.min(820, e.clientY - grab.y))) + "px";
+  };
+  d.onpointerup = async () => {
+    if (!grab) return;
+    grab = null;
+    const {error} = await db.from("posts").update({x:parseInt(d.style.left), y:parseInt(d.style.top)}).eq("id", p.id);
+    if (error) alert("위치 저장 실패: " + error.message);
+  };
+  return d;
 }
 // 사진은 올리기 전에 작게 줄이기
 async function shrink(file) {
@@ -218,7 +277,10 @@ $("post").onclick = async () => {
   if (!me || (!body && !file)) return;
   $("post").disabled = true;
   try {
-    const row = {name:me.name, body:body || "(사진)"};
+    const row = {name:me.name, body:body || "(사진)",
+      // 지금 보고 있는 곳 근처에 붙이기
+      x:Math.round(Math.min(1200, $("scroll").scrollLeft + 20 + Math.random()*150)),
+      y:Math.round(Math.min(700, $("scroll").scrollTop + 20 + Math.random()*100))};
     if (file) row.image = await shrink(file);
     const {error} = await db.from("posts").insert(row);
     if (error) throw error;
@@ -314,6 +376,7 @@ async function start() {
   channel = db.channel("plaza", {config:{private:true}});
   channel
     .on("broadcast", {event:"pos"}, ({payload}) => arrive(payload))
+    .on("broadcast", {event:"rps"}, ({payload}) => onRps(payload))
     .on("broadcast", {event:"poke"}, ({payload}) => poke(payload))
     .on("broadcast", {event:"emote"}, ({payload}) => emote(payload))
     .on("broadcast", {event:"who"}, tellPlace)
